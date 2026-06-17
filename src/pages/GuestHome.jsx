@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { auth, db } from "../firebase";
+import * as hostRewards from "../utils/hostRewards";
 import Navbar from "../components/Navbar";
 
 import {
@@ -518,11 +519,19 @@ function GuestHome() {
 
         const homeItems = publishedItems
           .filter(isHomeListing)
-          .map(mapPublishedListing);
+          .map((listingData) => ({
+            ...mapPublishedListing(listingData),
+            promoted: !!hostRewards.getActivePromotionForListing(listingData.id)
+          }))
+          .sort((a, b) => (b.promoted === a.promoted ? 0 : b.promoted ? -1 : 1));
 
         const experienceItems = publishedItems
           .filter(isExperienceListing)
-          .map(mapPublishedListing);
+          .map((listingData) => ({
+            ...mapPublishedListing(listingData),
+            promoted: !!hostRewards.getActivePromotionForListing(listingData.id)
+          }))
+          .sort((a, b) => (b.promoted === a.promoted ? 0 : b.promoted ? -1 : 1));
 
         const serviceItems = publishedItems
           .filter(isServiceListing)

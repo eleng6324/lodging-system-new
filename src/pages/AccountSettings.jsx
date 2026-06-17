@@ -1,12 +1,25 @@
 import { useEffect, useState } from "react";
-import { signOut } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { signOut, deleteUser, sendPasswordResetEmail } from "firebase/auth";
+import { collection, query, where, getDocs, doc, getDoc, deleteDoc } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { auth, db } from "../firebase";
 import { loadBookings } from "../utils/bookingStorage";
+import {
+  checkInHostDaily,
+  getHostPromotions,
+  getPointsRewardData,
+  redeemHostPromotion
+} from "../utils/hostRewards";
+
+const dailyRewardSchedule = [0.6, 1.2, 0.6, 0.3, 0.3, 0.3, 0.3];
+const PROMOTION_COST = 50;
 
 function getStoredAvatarKey(uid) {
   return `stayvista-profile-photo-${uid}`;
+}
+
+function getPointsDataKey(uid) {
+  return `host-points-data-${uid}`;
 }
 
 const settingsSections = [
@@ -15,6 +28,7 @@ const settingsSections = [
   { key: "notifications", label: "Notifications" },
   { key: "payments", label: "Payments" },
   { key: "discount-coupons", label: "Discount coupons", hostOnly: true },
+  { key: "points-rewards", label: "Points & rewards", hostOnly: true },
   { key: "booking-history", label: "Booking history", hostOnly: true }
 ];
 
@@ -26,6 +40,20 @@ function AccountSettings() {
   const [coupons, setCoupons] = useState([]);
   const [newCoupon, setNewCoupon] = useState({ code: "", discount: "", expiryDate: "" });
   const [bookingRecords, setBookingRecords] = useState([]);
+  const [pointsBalance, setPointsBalance] = useState(0);
+  const [pointsExpiring, setPointsExpiring] = useState([]);
+  const [pointsHistory, setPointsHistory] = useState([]);
+  const [dailyStatus, setDailyStatus] = useState({ checkedInToday: false, nextDay: 1, rewardAmount: 0 });
+  const [promotionListings, setPromotionListings] = useState([]);
+  const [selectedPromotionListing, setSelectedPromotionListing] = useState("");
+  const [activePromotions, setActivePromotions] = useState([]);
+  const [promotionMessage, setPromotionMessage] = useState("");
+  const [pointsStatusMessage, setPointsStatusMessage] = useState("");
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [deactivationStage, setDeactivationStage] = useState(null);
+  const [selectedReason, setSelectedReason] = useState("");
+  const [resetEmailSent, setResetEmailSent] = useState(false);
+  const [resetError, setResetError] = useState("");
   const [profile, setProfile] = useState({
     fullName: "",
     displayName: "",
@@ -68,6 +96,24 @@ function AccountSettings() {
       const savedPhoto = localStorage.getItem(getStoredAvatarKey(user.uid));
       const storedCoupons = JSON.parse(localStorage.getItem(`host-coupons-${user.uid}`) || "[]");
 
+      const rewardData = getPointsRewardData(user.uid);
+      const promotions = getHostPromotions(user.uid);
+
+      const loadPromotionListings = async () => {
+        try {
+          const listingsQuery = query(collection(db, "listings"), where("hostId", "==", user.uid));
+          const snapshot = await getDocs(listingsQuery);
+          if (!isMounted) return;
+          setPromotionListings(snapshot.docs.map((docSnap) => ({
+            id: docSnap.id,
+            title: docSnap.data().listingTitle || docSnap.data().title || "Untitled listing",
+            published: docSnap.data().published || docSnap.data().status === "published"
+          })));
+        } catch (loadError) {
+          console.warn("Unable to load host listings for promotions:", loadError);
+        }
+      };
+
       setProfile({
         fullName: documentProfile.fullName ?? "",
         displayName: user.displayName ?? "",
@@ -79,9 +125,24 @@ function AccountSettings() {
       });
       setCoupons(storedCoupons);
       setBookingRecords(loadBookings());
+      setPointsBalance(rewardData.balance);
+      setPointsExpiring(rewardData.expiring);
+      setPointsHistory(rewardData.history);
+      setDailyStatus(rewardData.daily);
+      setActivePromotions(promotions);
+      loadPromotionListings();
     };
 
     loadProfile();
+
+    const refreshRewardData = (userId) => {
+      const rewardData = getPointsRewardData(userId);
+      setPointsBalance(rewardData.balance);
+      setPointsExpiring(rewardData.expiring);
+      setPointsHistory(rewardData.history);
+      setDailyStatus(rewardData.daily);
+      setActivePromotions(getHostPromotions(userId));
+    };
 
     const handleStorage = (event) => {
       const user = auth.currentUser;
@@ -91,8 +152,17 @@ function AccountSettings() {
         setCoupons(JSON.parse(event.newValue || "[]"));
       }
 
-      if (event.key === "stayvista_bookings") {
-        setBookingRecords(loadBookings());
+      if (event.key === getStoredAvatarKey(user.uid)) {
+        setProfile((current) => ({ ...current, photoURL: event.newValue || current.photoURL }));
+      }
+
+      if (event.key === getPointsDataKey(user.uid) || event.key === "host-points-promotions") {
+        refreshRewardData(user.uid);
+      }
+
+      if (event.key === `host-listings-${user.uid}`) {
+        const parsed = JSON.parse(event.newValue || "[]");
+        setPromotionListings(Array.isArray(parsed) ? parsed : []);
       }
     };
 
@@ -110,6 +180,38 @@ function AccountSettings() {
   const handleLogout = async () => {
     await signOut(auth);
     navigate("/login");
+  };
+
+  const handleResetPassword = async () => {
+    const user = auth.currentUser;
+    if (!user || !user.email) {
+      setResetError("No signed-in email available.");
+      return;
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, user.email);
+      setResetEmailSent(true);
+      setResetError("");
+    } catch (error) {
+      console.error("Password reset failed:", error);
+      setResetError("Unable to send reset email. Please try again.");
+    }
+  };
+
+  const openDeactivationReason = () => {
+    setSelectedReason("");
+    setDeactivationStage("reason");
+    setMenuOpen(false);
+  };
+
+  const goBackFromDeactivation = () => {
+    setDeactivationStage(null);
+    setSelectedReason("");
+  };
+
+  const handleConfirmDeactivation = () => {
+    setDeactivationStage("confirm");
   };
 
   const isHost = profile.role?.toLowerCase() === "host";
@@ -133,6 +235,228 @@ function AccountSettings() {
     const updatedCoupons = coupons.filter((coupon) => coupon.id !== couponId);
     setCoupons(updatedCoupons);
     localStorage.setItem(`host-coupons-${user.uid}`, JSON.stringify(updatedCoupons));
+  };
+
+  const refreshRewardData = (userId) => {
+    const rewardData = getPointsRewardData(userId);
+    setPointsBalance(rewardData.balance);
+    setPointsExpiring(rewardData.expiring);
+    setPointsHistory(rewardData.history);
+    setDailyStatus(rewardData.daily);
+    setActivePromotions(getHostPromotions(userId));
+  };
+
+  const handleDailyCheckIn = () => {
+    const user = auth.currentUser;
+    if (!user) {
+      navigate("/login");
+      return;
+    }
+
+    const result = checkInHostDaily(user.uid);
+    refreshRewardData(user.uid);
+    setPointsStatusMessage(result.message || (result.success ? "Check-in recorded." : "Unable to check in."));
+  };
+
+  const handleRedeemPromotion = () => {
+    const user = auth.currentUser;
+    if (!user) {
+      navigate("/login");
+      return;
+    }
+
+    if (!selectedPromotionListing) {
+      setPromotionMessage("Select a listing to redeem the promotion.");
+      return;
+    }
+
+    const result = redeemHostPromotion(user.uid, selectedPromotionListing);
+    refreshRewardData(user.uid);
+    setPromotionMessage(result.message || "Promotion redemption completed.");
+  };
+
+  const closeHistoryModal = () => {
+    setShowHistoryModal(false);
+  };
+
+  const renderDeactivationFlow = () => {
+    if (deactivationStage === "reason") {
+      const reasons = [
+        "I no longer use StayVista Tagaytay.",
+        "I use a different StayVista Tagaytay account.",
+        "Other"
+      ];
+
+      return (
+        <div className="profile-settings-list" style={{ maxWidth: 720, margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 26 }}>
+            <button
+              type="button"
+              onClick={goBackFromDeactivation}
+              style={{ border: "none", background: "transparent", fontSize: 16, cursor: "pointer", color: "#1f2937" }}
+            >
+              ← Back
+            </button>
+            <div>
+              <h1 style={{ margin: "8px 0 0", fontSize: 32, color: "#111827" }}>Choose a reason</h1>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gap: 12 }}>
+            {reasons.map((reason) => (
+              <button
+                key={reason}
+                type="button"
+                onClick={() => setSelectedReason(reason)}
+                className={`profile-setting-row${selectedReason === reason ? " active" : ""}`}
+                style={{
+                  textAlign: "left",
+                  padding: 22,
+                  borderRadius: 18,
+                  border: selectedReason === reason ? "2px solid #111827" : "1px solid #d1d5db",
+                  background: selectedReason === reason ? "#f9fafb" : "#ffffff",
+                  cursor: "pointer"
+                }}
+              >
+                <div>
+                  <strong style={{ display: "block", marginBottom: 6, color: "#111827" }}>{reason}</strong>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              disabled={!selectedReason}
+              onClick={handleConfirmDeactivation}
+              style={{
+                padding: "16px 24px",
+                borderRadius: 14,
+                border: "none",
+                background: selectedReason ? "#111827" : "#d1d5db",
+                color: selectedReason ? "#ffffff" : "#6b7280",
+                cursor: selectedReason ? "pointer" : "not-allowed"
+              }}
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (deactivationStage === "confirm") {
+      return (
+        <div className="profile-settings-list" style={{ maxWidth: 720, margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 26 }}>
+            <button
+              type="button"
+              onClick={() => setDeactivationStage("reason")}
+              style={{ border: "none", background: "transparent", fontSize: 16, cursor: "pointer", color: "#1f2937" }}
+            >
+              ← Back
+            </button>
+            <div>
+              <p style={{ margin: 0, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.08em", fontSize: 13 }}>Deactivate account?</p>
+              <h1 style={{ margin: "8px 0 0", fontSize: 32, color: "#111827" }}>Confirm account deactivation</h1>
+            </div>
+          </div>
+
+          <div style={{ padding: 28, borderRadius: 24, background: "#ffffff", border: "1px solid #e5e7eb", boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)" }}>
+            <div style={{ display: "grid", gap: 16, marginBottom: 24 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <div style={{ width: 56, height: 56, borderRadius: "50%", background: "#c7d2fe", display: "flex", alignItems: "center", justifyContent: "center", color: "#4338ca", fontWeight: 700, fontSize: 24 }}>
+                  {profileInitial}
+                </div>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: 22, color: "#111827" }}>{profileName}</h2>
+                  <p style={{ margin: "4px 0 0", color: "#6b7280" }}>{profile.location}</p>
+                </div>
+              </div>
+              <div style={{ display: "grid", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                  <span style={{ width: 36, height: 36, borderRadius: 12, background: "#f3f4f6", display: "flex", alignItems: "center", justifyContent: "center", color: "#111827" }}>👤</span>
+                  <div>
+                    <strong>Profile and listings will no longer be visible.</strong>
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                  <span style={{ width: 36, height: 36, borderRadius: 12, background: "#f3f4f6", display: "flex", alignItems: "center", justifyContent: "center", color: "#111827" }}>🚫</span>
+                  <div>
+                    <strong>You won't be able to access your account or past reservations.</strong>
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                  <span style={{ width: 36, height: 36, borderRadius: 12, background: "#f3f4f6", display: "flex", alignItems: "center", justifyContent: "center", color: "#111827" }}>⭐</span>
+                  <div>
+                    <strong>Any reviews you've left or received will stay on other people's profiles.</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  const user = auth.currentUser;
+                  if (!user) {
+                    navigate("/login");
+                    return;
+                  }
+
+                  try {
+                    await deleteDoc(doc(db, "users", user.uid));
+                  } catch (error) {
+                    console.error("Failed to delete user profile document:", error);
+                  }
+
+                  try {
+                    await deleteUser(user);
+                  } catch (error) {
+                    console.error("Failed to delete user account:", error);
+                    return;
+                  }
+
+                  navigate("/login");
+                }}
+                style={{
+                  flex: 1,
+                  minWidth: 160,
+                  padding: "16px 24px",
+                  borderRadius: 14,
+                  border: "none",
+                  background: "#111827",
+                  color: "#ffffff",
+                  cursor: "pointer"
+                }}
+              >
+                Yes, deactivate
+              </button>
+              <button
+                type="button"
+                onClick={goBackFromDeactivation}
+                style={{
+                  flex: 1,
+                  minWidth: 160,
+                  padding: "16px 24px",
+                  borderRadius: 14,
+                  border: "1px solid #d1d5db",
+                  background: "#ffffff",
+                  color: "#111827",
+                  cursor: "pointer"
+                }}
+              >
+                No, go back
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return null;
   };
 
   const profileMenu = (
@@ -171,18 +495,21 @@ function AccountSettings() {
             <div className="profile-settings-list">
               <div className="profile-setting-row">
                 <div>
-                  <strong>Passkeys</strong>
-                  <span>Use your fingerprint, face, or PIN.</span>
+                  <strong>Reset Password</strong>
+                  <span>Send a password reset email to your registered address.</span>
                 </div>
-                <button type="button">Add</button>
+                <button type="button" onClick={handleResetPassword}>Reset Password</button>
               </div>
-              <div className="profile-setting-row">
-                <div>
-                  <strong>Password</strong>
-                  <span>Not created</span>
+              {resetEmailSent && (
+                <div className="profile-setting-row" style={{ paddingTop: 0 }}>
+                  <span style={{ color: "#16a34a" }}>Password reset email sent.</span>
                 </div>
-                <button type="button">Create</button>
-              </div>
+              )}
+              {resetError && (
+                <div className="profile-setting-row" style={{ paddingTop: 0 }}>
+                  <span style={{ color: "#dc2626" }}>{resetError}</span>
+                </div>
+              )}
             </div>
 
             <div className="security-section-header security-section-subheader">
@@ -207,7 +534,7 @@ function AccountSettings() {
                   <strong>Account deactivation</strong>
                   <span>This action cannot be undone</span>
                 </div>
-                <button type="button">Deactivate</button>
+                <button type="button" onClick={openDeactivationReason}>Deactivate</button>
               </div>
             </div>
           </div>
@@ -328,6 +655,123 @@ function AccountSettings() {
               )}
             </div>
           </>
+        );
+      case "points-rewards":
+        return (
+          <div className="profile-settings-list">
+            <div className="profile-settings-card" style={{ padding: 24, borderRadius: 22, background: "#eef6ff", border: "1px solid #c7d2fe", marginBottom: 22 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <div>
+                  <p style={{ margin: 0, color: "#4b5563", textTransform: "uppercase", letterSpacing: "0.06em", fontSize: 12 }}>Available Points</p>
+                  <h2 style={{ margin: "8px 0 0", fontSize: 36, color: "#1f2937" }}>{pointsBalance.toFixed(2)} Points</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryModal(true)}
+                  style={{ padding: "14px 20px", borderRadius: 14, border: "1px solid #c7d2fe", background: "#ffffff", color: "#1d4ed8", cursor: "pointer" }}
+                >
+                  View points history
+                </button>
+              </div>
+            </div>
+            <div className="profile-settings-card" style={{ padding: 24, borderRadius: 22, background: "#ffffff", border: "1px solid #e5e7eb", marginBottom: 22 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "1.1rem", color: "#111827" }}>Expiring points</h3>
+                  <p style={{ margin: "8px 0 0", color: "#4b5563" }}>Points expiring soon will be shown here.</p>
+                </div>
+              </div>
+              {pointsExpiring.length > 0 ? pointsExpiring.map((item) => (
+                <div key={item.expiresAt} className="profile-setting-row" style={{ padding: 18, marginTop: 16, borderRadius: 18, border: "1px solid #e5e7eb", background: "#f8fafc" }}>
+                  <div>
+                    <strong>{Number(item.amount).toFixed(2)} points</strong>
+                    <span>expiring on {new Date(item.expiresAt).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</span>
+                  </div>
+                </div>
+              )) : (
+                <div className="profile-setting-row" style={{ padding: 18, marginTop: 16, borderRadius: 18, border: "1px solid #e5e7eb", background: "#f8fafc" }}>
+                  <div>
+                    <span style={{ color: "#4b5563" }}>No points are expiring soon.</span>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="profile-settings-card" style={{ padding: 24, borderRadius: 22, background: "#ffffff", border: "1px solid #e5e7eb", marginBottom: 22 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "1.1rem", color: "#111827" }}>Daily Check-In</h3>
+                  <p style={{ margin: "8px 0 0", color: "#4b5563" }}>Check in daily to earn bonus points.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDailyCheckIn}
+                  disabled={dailyStatus?.checkedInToday}
+                  style={{
+                    padding: "14px 20px",
+                    borderRadius: 14,
+                    border: "none",
+                    background: dailyStatus?.checkedInToday ? "#d1d5db" : "#2563eb",
+                    color: dailyStatus?.checkedInToday ? "#6b7280" : "#ffffff",
+                    cursor: dailyStatus?.checkedInToday ? "not-allowed" : "pointer"
+                  }}
+                >
+                  {dailyStatus?.checkedInToday ? "✓ Checked In Today" : `Check In to Get ${dailyStatus?.rewardAmount.toFixed(2)} Points`}
+                </button>
+              </div>
+              {pointsStatusMessage && (
+                <div style={{ marginTop: 18, color: "#1f2937" }}>{pointsStatusMessage}</div>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 12, marginTop: 24 }}>
+                {[1,2,3,4,5,6,7].map((day) => {
+                  const reward = dailyRewardSchedule[day - 1];
+                  const isCurrent = day === dailyStatus?.nextDay && !dailyStatus?.checkedInToday;
+                  const isCompleted = dailyStatus?.checkedInToday && day <= dailyStatus?.streakDay;
+                  return (
+                    <div key={day} style={{ padding: 16, borderRadius: 18, border: isCurrent ? "2px solid #2563eb" : "1px solid #e5e7eb", background: isCurrent ? "#eff6ff" : "#ffffff" }}>
+                      <p style={{ margin: 0, fontSize: 14, color: "#4b5563" }}>Day {day}</p>
+                      <p style={{ margin: "8px 0 0", fontSize: 18, fontWeight: 700, color: "#111827" }}>+{reward.toFixed(2)}</p>
+                      {isCompleted && <span style={{ color: "#16a34a", fontSize: 12 }}>Completed</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="profile-settings-card" style={{ padding: 24, borderRadius: 22, background: "#f9fafb", border: "1px solid #d9f2e6", marginBottom: 22 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "1.1rem", color: "#111827" }}>7-Day Listing Promotion</h3>
+                  <p style={{ margin: "8px 0 0", color: "#4b5563", maxWidth: 560 }}>Your listing will appear higher on browsing pages for 7 days.</p>
+                </div>
+                <span style={{ padding: "10px 14px", borderRadius: 999, background: "#fef3c7", color: "#92400e", fontWeight: 700, fontSize: 14 }}>50 Points</span>
+              </div>
+              <div style={{ display: "grid", gap: 16, marginTop: 18 }}>
+                <label style={{ display: "grid", gap: 10 }}>
+                  <span style={{ color: "#374151", fontWeight: 700 }}>Select listing</span>
+                  <select
+                    value={selectedPromotionListing}
+                    onChange={(event) => setSelectedPromotionListing(event.target.value)}
+                    style={{ width: "100%", padding: 14, borderRadius: 14, border: "1px solid #d1d5db" }}
+                  >
+                    <option value="">Choose a listing</option>
+                    {promotionListings.map((listing) => (
+                      <option key={listing.id} value={listing.id}>{listing.title}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleRedeemPromotion}
+                  style={{ padding: "14px 20px", borderRadius: 14, border: "none", background: pointsBalance >= PROMOTION_COST ? "#1f2937" : "#9ca3af", color: "#ffffff", cursor: pointsBalance >= PROMOTION_COST ? "pointer" : "not-allowed" }}
+                  disabled={pointsBalance < PROMOTION_COST}
+                >
+                  Redeem for promotion
+                </button>
+                {promotionMessage && (
+                  <div style={{ color: "#1f2937" }}>{promotionMessage}</div>
+                )}
+              </div>
+            </div>
+          </div>
         );
       case "discount-coupons":
         return (
@@ -540,13 +984,52 @@ function AccountSettings() {
         <section className="profile-content-panel">
           <div className="profile-content-heading">
             <div>
-              <h2>{visibleSettingsSections.find((item) => item.key === activeSection)?.label || "Account settings"}</h2>
+              <h2>{deactivationStage ? "Deactivate account" : visibleSettingsSections.find((item) => item.key === activeSection)?.label || "Account settings"}</h2>
             </div>
           </div>
 
           <article className="profile-settings-card">
-            {renderSectionContent()}
+            {deactivationStage ? renderDeactivationFlow() : renderSectionContent()}
           </article>
+          {showHistoryModal && (
+            <div style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(15, 23, 42, 0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+              <div style={{ width: "100%", maxWidth: 720, maxHeight: "90vh", overflowY: "auto", borderRadius: 24, background: "#ffffff", padding: 24, boxShadow: "0 32px 80px rgba(15, 23, 42, 0.2)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 20 }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: 24, color: "#111827" }}>Points history</h2>
+                    <p style={{ margin: "8px 0 0", color: "#4b5563" }}>Your recent point transactions and expiry entries.</p>
+                  </div>
+                  <button type="button" onClick={closeHistoryModal} style={{ padding: "10px 14px", borderRadius: 14, border: "1px solid #e5e7eb", background: "#f9fafb", cursor: "pointer" }}>
+                    Close
+                  </button>
+                </div>
+                <div style={{ display: "grid", gap: 12 }}>
+                  {pointsHistory.length ? pointsHistory.map((entry) => (
+                    <div key={entry.id} style={{ padding: 18, borderRadius: 18, border: "1px solid #e5e7eb", background: "#f8fafc" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                        <div>
+                          <strong style={{ display: "block", marginBottom: 6, color: "#111827" }}>{entry.description || entry.category}</strong>
+                          <span style={{ color: "#4b5563" }}>{new Date(entry.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>
+                        </div>
+                        <div style={{ color: entry.amount >= 0 ? "#16a34a" : "#dc2626", fontWeight: 700 }}>
+                          {entry.amount >= 0 ? "+" : ""}{Number(entry.amount).toFixed(2)}
+                        </div>
+                      </div>
+                      {entry.expiryDate && (
+                        <div style={{ marginTop: 8, color: "#6b7280", fontSize: 13 }}>
+                          Expires {new Date(entry.expiryDate).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
+                        </div>
+                      )}
+                    </div>
+                  )) : (
+                    <div style={{ padding: 18, borderRadius: 18, border: "1px solid #e5e7eb", background: "#f8fafc", color: "#4b5563" }}>
+                      No points history available yet.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </main>

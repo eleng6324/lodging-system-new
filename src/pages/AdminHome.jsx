@@ -47,6 +47,20 @@ function AdminHome() {
   });
   const [currentReportData, setCurrentReportData] = useState(null);
   const [currentReportType, setCurrentReportType] = useState(null);
+  const [cancellationRules, setCancellationRules] = useState([
+    "Flexible cancellation windows",
+    "Refund policy enforcement",
+    "Late cancellation review",
+  ]);
+  const [rulesAndRegulations, setRulesAndRegulations] = useState([
+    "Host onboarding compliance",
+    "Guest conduct guidelines",
+    "Property standards and safety checks",
+  ]);
+  const [editingSection, setEditingSection] = useState(null);
+  const [policyDraft, setPolicyDraft] = useState("");
+  const [policySaveMessage, setPolicySaveMessage] = useState("");
+
   useEffect(() => {
     const user = auth.currentUser;
     if (user) {
@@ -192,6 +206,27 @@ function AdminHome() {
     };
 
     fetchReports();
+  }, []);
+
+  useEffect(() => {
+    const storedCancellation = localStorage.getItem("adminCancellationRules");
+    const storedRegulations = localStorage.getItem("adminRulesAndRegulations");
+    if (storedCancellation) {
+      try {
+        const parsed = JSON.parse(storedCancellation);
+        if (Array.isArray(parsed)) setCancellationRules(parsed);
+      } catch (error) {
+        console.error("Failed to parse stored cancellation rules", error);
+      }
+    }
+    if (storedRegulations) {
+      try {
+        const parsed = JSON.parse(storedRegulations);
+        if (Array.isArray(parsed)) setRulesAndRegulations(parsed);
+      } catch (error) {
+        console.error("Failed to parse stored rules and regulations", error);
+      }
+    }
   }, []);
 
   const formatDate = (date) => {
@@ -343,6 +378,46 @@ function AdminHome() {
 
   const handleLogout = async () => {
     await signOut(auth);
+  };
+
+  const startPolicyEdit = (section) => {
+    setEditingSection(section);
+    if (section === "cancellation") {
+      setPolicyDraft(cancellationRules.join("\n"));
+    } else {
+      setPolicyDraft(rulesAndRegulations.join("\n"));
+    }
+    setPolicySaveMessage("");
+  };
+
+  const cancelPolicyEdit = () => {
+    setEditingSection(null);
+    setPolicyDraft("");
+    setPolicySaveMessage("");
+  };
+
+  const savePolicyEdit = () => {
+    const updatedList = policyDraft
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    if (editingSection === "cancellation") {
+      setCancellationRules(updatedList);
+      localStorage.setItem("adminCancellationRules", JSON.stringify(updatedList));
+    } else if (editingSection === "regulations") {
+      setRulesAndRegulations(updatedList);
+      localStorage.setItem("adminRulesAndRegulations", JSON.stringify(updatedList));
+    }
+
+    setEditingSection(null);
+    setPolicyDraft("");
+    setPolicySaveMessage("Saved successfully.");
+    window.setTimeout(() => setPolicySaveMessage(""), 3000);
+  };
+
+  const handlePolicyDraftChange = (event) => {
+    setPolicyDraft(event.target.value);
   };
 
   const handleScroll = (sectionId) => {
@@ -915,22 +990,63 @@ function AdminHome() {
 
         <div className="admin-policy-grid">
           <article className="admin-policy-card">
-            <h4>Cancellation rules</h4>
-            <ul>
-              <li>Flexible cancellation windows</li>
-              <li>Refund policy enforcement</li>
-              <li>Late cancellation review</li>
-            </ul>
+            <div className="admin-policy-card-header">
+              <h4>Cancellation rules</h4>
+              {editingSection !== "cancellation" ? (
+                <button type="button" className="admin-policy-edit-btn" onClick={() => startPolicyEdit("cancellation")}>Edit</button>
+              ) : null}
+            </div>
+            {editingSection === "cancellation" ? (
+              <>
+                <textarea
+                  className="admin-policy-textarea"
+                  value={policyDraft}
+                  onChange={handlePolicyDraftChange}
+                  rows={6}
+                />
+                <div className="admin-policy-card-actions">
+                  <button type="button" className="admin-policy-cancel-btn" onClick={cancelPolicyEdit}>Cancel</button>
+                  <button type="button" className="admin-policy-save-btn" onClick={savePolicyEdit}>Save</button>
+                </div>
+              </>
+            ) : (
+              <ul>
+                {cancellationRules.map((rule, idx) => (
+                  <li key={idx}>{rule}</li>
+                ))}
+              </ul>
+            )}
           </article>
           <article className="admin-policy-card">
-            <h4>Rules & regulations</h4>
-            <ul>
-              <li>Host onboarding compliance</li>
-              <li>Guest conduct guidelines</li>
-              <li>Property standards and safety checks</li>
-            </ul>
+            <div className="admin-policy-card-header">
+              <h4>Rules & regulations</h4>
+              {editingSection !== "regulations" ? (
+                <button type="button" className="admin-policy-edit-btn" onClick={() => startPolicyEdit("regulations")}>Edit</button>
+              ) : null}
+            </div>
+            {editingSection === "regulations" ? (
+              <>
+                <textarea
+                  className="admin-policy-textarea"
+                  value={policyDraft}
+                  onChange={handlePolicyDraftChange}
+                  rows={6}
+                />
+                <div className="admin-policy-card-actions">
+                  <button type="button" className="admin-policy-cancel-btn" onClick={cancelPolicyEdit}>Cancel</button>
+                  <button type="button" className="admin-policy-save-btn" onClick={savePolicyEdit}>Save</button>
+                </div>
+              </>
+            ) : (
+              <ul>
+                {rulesAndRegulations.map((rule, idx) => (
+                  <li key={idx}>{rule}</li>
+                ))}
+              </ul>
+            )}
           </article>
         </div>
+        {policySaveMessage && <p className="editor-save-feedback" style={{ marginTop: 16 }}>{policySaveMessage}</p>}
 
         <article className="admin-policy-card admin-policy-log-card">
           <h4>Incident reports & compliance logs</h4>

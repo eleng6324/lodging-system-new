@@ -344,7 +344,14 @@ function UserProfile() {
         <i className="menu-line-icon fa-solid fa-star" aria-hidden="true" />
         <span>Favorites</span>
       </button>
-      <button type="button" className="menu-item menu-item-icon"> 
+      <button
+        type="button"
+        className="menu-item menu-item-icon"
+        onClick={() => {
+          navigate("/messages");
+          setMenuOpen(false);
+        }}
+      > 
         <i className="menu-line-icon fa-solid fa-comment-dots" aria-hidden="true" />
         <span>Messages</span>
       </button>

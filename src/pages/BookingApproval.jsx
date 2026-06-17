@@ -6,6 +6,7 @@ import Navbar from "../components/Navbar";
 import Toast from "../components/Toast";
 import { updateBookingStatus, loadBookings } from "../utils/bookingStorage";
 import { updateBookingStatusInFirestore } from "../utils/bookingDb";
+import { awardPointsForBookingCompletion } from "../utils/hostRewards";
 import {
   sendGuestBookingConfirmedEmail,
   sendGuestBookingRejectedEmail
@@ -119,6 +120,9 @@ export default function BookingApproval() {
       }));
 
       if (newStatus === "CONFIRMED") {
+        if (approverHostId) {
+          awardPointsForBookingCompletion(approverHostId, booking.id);
+        }
         await sendGuestBookingConfirmedEmail(updatedBooking);
         setToast({ type: "success", message: "✅ Booking approved! Guest has been notified." });
       } else {

@@ -6,6 +6,7 @@ import { auth, db } from "../firebase";
 import Navbar from "../components/Navbar";
 import { storage } from "../firebase";
 import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
+import { awardPointsForListingPublish } from "../utils/hostRewards";
 
 function normalizeAmenityLabel(value) {
   return value
@@ -171,6 +172,9 @@ function ListingEditor() {
         hostEmail: auth.currentUser?.email
       });
       setListing((prev) => ({ ...prev, published: true, status: "published", publishedAt: new Date(), hostName, hostPhotoURL, hostId: auth.currentUser?.uid, hostEmail: auth.currentUser?.email }));
+      if (auth.currentUser?.uid) {
+        awardPointsForListingPublish(auth.currentUser.uid, listing.id);
+      }
       setShowPublishConfirmation(false);
       navigate("/guest");
     } catch (error) {
